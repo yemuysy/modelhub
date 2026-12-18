@@ -38,11 +38,20 @@ pub struct Info {
     pub ready: bool,
     pub custom: bool,
 }
-fn config() -> Result<PathBuf> {
-    Ok(dirs::data_local_dir()
-        .ok_or("config")?
-        .join("DocNest")
-        .join("model.json"))
+fn data_root() -> Result<PathBuf> {
+    dirs::data_local_dir().ok_or("config")
+}
+
+fn local_config(root: &Path) -> PathBuf {
+    root.join("ModelHub/model.json")
+}
+
+// Only confirmed export/reset commands can write to DocNest.
+pub fn export_to_docnest(path: Option<PathBuf>) -> Result<()> {
+    export_at(&data_root()?, path)
+}
+fn export_at(root: &Path, path: Option<PathBuf>) -> Result<()> {
+    save_to(&root.join("DocNest/model.json"), path)
 }
 pub fn valid(path: &Path) -> bool {
     if !path.is_absolute()
@@ -65,7 +74,7 @@ pub fn valid(path: &Path) -> bool {
         && magic == *b"GGUF"
 }
 pub fn save(path: Option<PathBuf>) -> Result<()> {
-    save_to(&config()?, path)
+    save_to(&local_config(&data_root()?), path)
 }
 fn save_to(cfg: &Path, path: Option<PathBuf>) -> Result<()> {
     if path.as_ref().is_some_and(|p| !valid(p)) {
@@ -84,7 +93,7 @@ pub fn settings() -> Result<Info> {
         .parent()
         .ok_or("config")?
         .to_owned();
-    Ok(settings_at(&dir, &config()?))
+    Ok(settings_at(&dir, &local_config(&data_root()?)))
 }
 fn settings_at(dir: &Path, cfg: &Path) -> Info {
     let engine = dir.join("runtime").join(if cfg!(windows) {
@@ -264,6 +273,45 @@ mod tests {
         save_to(&cfg, None).unwrap();
         assert_eq!(settings_at(&dir, &cfg).path, default.path);
     }
+    #[test]
+    fn local_model_is_independent_of_docnest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let base = root.join("app/ModelHub");
+        let cfg = local_config(&root);
+        let peer = root.join("DocNest/model.json");
+        let one = root.join("one.gguf");
+        let two = root.join("two.gguf");
+        fs::write(&one, b"GGUFone").unwrap();
+        fs::write(&two, b"GGUFtwo").unwrap();
+        save_to(&cfg, Some(one.clone())).unwrap();
+        assert!(!peer.exists());
+        export_at(&root, Some(two.clone())).unwrap();
+        let peer_bytes = fs::read(&peer).unwrap();
+        assert_eq!(settings_at(&base, &cfg).path, one);
+        assert_eq!(settings_at(&base, &peer).path, two);
+        let sibling = root.join("app/DocNest/runtime");
+        fs::create_dir_all(&sibling).unwrap();
+        let standalone = settings_at(&base, &cfg);
+        let engine_name = standalone.engine.file_name().unwrap();
+        fs::write(sibling.join(engine_name), b"fixture").unwrap();
+        assert!(!settings_at(&base, &cfg).ready);
+        assert_eq!(standalone.engine, base.join("runtime").join(engine_name));
+        fs::create_dir_all(base.join("runtime")).unwrap();
+        fs::write(&standalone.engine, b"fixture").unwrap();
+        assert!(settings_at(&base, &cfg).ready);
+        fs::remove_file(&one).unwrap();
+        assert!(!settings_at(&base, &cfg).ready);
+        assert!(export_at(&root, Some(one)).is_err());
+        save_to(&cfg, None).unwrap();
+        assert_eq!(fs::read(&peer).unwrap(), peer_bytes);
+        save_to(&cfg, Some(two.clone())).unwrap();
+        export_at(&root, None).unwrap();
+        assert!(!settings_at(&base, &peer).custom);
+        fs::remove_file(&peer).unwrap();
+        assert_eq!(settings_at(&base, &cfg).path, two);
+    }
+
     #[test]
     fn clean_answer() {
         assert_eq!(

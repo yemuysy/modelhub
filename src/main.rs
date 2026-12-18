@@ -100,23 +100,11 @@ fn dispatch(op: &str, data: &Value) -> R<Value> {
         .parent()
         .and_then(Path::parent)
         .ok_or("config")?;
-    let sibling = base.parent().unwrap_or(base).join("DocNest");
-    let engine = if local.engine.is_file() {
-        local.engine.clone()
-    } else {
-        sibling
-            .join("runtime")
-            .join(local.engine.file_name().ok_or("config")?)
-    };
-    let default = sibling.join("models").join(NAME);
-    let selected = if local.custom {
-        local.path.clone()
-    } else {
-        default.clone()
-    };
-    let preset = [base.join("models").join(NAME), default, selected.clone()];
+    let engine = &local.engine;
+    let selected = &local.path;
+    let preset = [base.join("models").join(NAME), selected.clone()];
     for p in &preset {
-        if valid(p) && !items.contains(p) {
+        if !items.contains(p) && (valid(p) || (local.custom && p == selected)) {
             items.push(p.clone())
         }
     }
@@ -137,7 +125,11 @@ fn dispatch(op: &str, data: &Value) -> R<Value> {
                 items.push(path)
             }
         }
-        "reset" => {
+        "resetDocNest" => {
+            modelhub::export_to_docnest(None)?;
+            return Ok(Value::Null);
+        }
+        "resetLocal" => {
             modelhub::save(None)?;
             return Ok(Value::Null);
         }
@@ -182,8 +174,12 @@ fn dispatch(op: &str, data: &Value) -> R<Value> {
         _ => {
             let i = id(data)?;
             let p = items.get(i).ok_or("missing")?;
+            // Indices can change when another instance updates the list.
+            if data["path"].as_str().ok_or("missing")? != p.to_str().ok_or("missing")? {
+                return Err("missing");
+            }
             if op == "forget" {
-                if preset.contains(p) && valid(p) {
+                if preset.contains(p) && (valid(p) || local.custom && p == selected) {
                     return Err("preset");
                 }
                 items.remove(i);
@@ -205,14 +201,18 @@ fn dispatch(op: &str, data: &Value) -> R<Value> {
                             .filter(|s| !s.trim().is_empty() && s.len() <= 2000)
                             .ok_or("promptError")?;
                         modelhub::generate(
-                            &engine,
+                            engine,
                             p,
                             prompt,
                             data["cpu"].as_bool().unwrap_or(false),
                             &STOP,
                         )
                     }
-                    "use" => {
+                    "exportDocNest" => {
+                        modelhub::export_to_docnest(Some(p.clone()))?;
+                        Ok(Value::Null)
+                    }
+                    "setLocal" => {
                         modelhub::save(Some(p.clone()))?;
                         Ok(Value::Null)
                     }
@@ -222,8 +222,24 @@ fn dispatch(op: &str, data: &Value) -> R<Value> {
             }
         }
     }
-    save(&items)?;
-    Ok(
-        json!({"gpu":gpu(),"ready":engine.is_file(),"items":items.iter().enumerate().map(|(id,p)|json!({"id":id,"name":p.file_name().unwrap_or_default().to_string_lossy(),"path":p,"current":p==&selected,"preset":preset.contains(p),"size":fs::metadata(p).map(|x|x.len()).unwrap_or(0),"valid":valid(p)})).collect::<Vec<_>>()}),
-    )
+    if op != "list" {
+        save(&items)?;
+    }
+    let rows: Vec<_> = items
+        .iter()
+        .enumerate()
+        .map(|(id, p)| {
+            let usable = valid(p);
+            json!({
+                "id": id,
+                "name": p.file_name().unwrap_or_default().to_string_lossy(),
+                "path": p,
+                "current": p == selected,
+                "preset": preset.contains(p) && (usable || local.custom && p == selected),
+                "size": fs::metadata(p).map(|x| x.len()).unwrap_or(0),
+                "valid": usable,
+            })
+        })
+        .collect();
+    Ok(json!({"gpu":gpu(), "ready":engine.is_file(), "custom":local.custom, "items":rows}))
 }

@@ -25,10 +25,21 @@
       : 'Air molecules scatter shorter blue wavelengths more strongly, making the sky appear blue.',
   };
   let fail = false;
+  const writes = [];
   window.__TAURI__ = {
     core: {
-      invoke: async (cmd, { op }) => {
+      invoke: async (cmd, { op, data }) => {
         if (fail) throw 'network';
+        if (op === 'setLocal' || op === 'resetLocal') {
+          const id = op === 'setLocal' ? data.id : 0;
+          list.custom = op === 'setLocal';
+          list.items.forEach((entry) => { entry.current = entry.id === id; });
+          return null;
+        }
+        if (op === 'exportDocNest' || op === 'resetDocNest') {
+          writes.push([op, data.path]);
+          return null;
+        }
         return op === 'list' ? list : result;
       },
     },
@@ -56,14 +67,42 @@
       fail = false;
       document.querySelector('[data-key=list]').click();
       await wait();
-      if (detail && document.title === 'ProjectHub') el('item1').click();
-      if (detail || document.title === 'ProjectHub') {
+      const key = (name) => document.querySelector('[data-key=' + name + ']');
+      const click = async (name) => { key(name).click(); await wait(); };
+      el('item1').click();
+      await click('setLocal');
+      check(list.items[1].current && key('resetLocal') && !writes.length, 'local preference');
+      document.querySelector('summary').click();
+      await click('use');
+      check(el('modal').open && document.activeElement === key('cancel'), 'safe focus');
+      check(el('form').textContent.includes(list.items[1].path), 'confirm path');
+      await click('cancel');
+      check(!writes.length && !el('modal').open, 'cancel sharing');
+      await click('use');
+      await click('ok');
+      check(writes.length === 1 && writes[0][0] === 'exportDocNest' &&
+        writes[0][1] === list.items[1].path && list.items[1].current, 'explicit export');
+      document.querySelector('summary').click();
+      await click('reset');
+      await click('ok');
+      check(writes.length === 2 && writes[1][0] === 'resetDocNest' && list.items[1].current,
+        'independent reset');
+      await click('resetLocal');
+      check(!list.custom && writes.length === 2, 'local reset');
+      list.ready = false;
+      await click('list');
+      check(el('view').textContent.includes('llama-completion') && key('verify'), 'no engine');
+      list.ready = true;
+      await click('list');
+      el('item0').click();
+      if (detail) {
         document.querySelector('[data-key=test]').click();
         await wait();
         check(el('view').textContent.includes('40.3'), 'result');
       }
       check(
-        !document.body.innerText.includes('undefined') && document.body.scrollWidth <= innerWidth,
+        !document.body.innerText.includes('undefined') && document.body.scrollWidth <= innerWidth &&
+          el('view').scrollWidth <= el('view').clientWidth && el('bar').scrollWidth <= el('bar').clientWidth,
         'layout',
       );
       document.body.dataset.qa = 'pass';

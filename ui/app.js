@@ -27,10 +27,11 @@ function notify(key, bad = false) {
   $('notice').textContent = t(key);
   $('notice').className = bad ? 'error' : '';
 }
-function ask(title, text, fields = []) {
+function ask(title, text, fields = [], target = null) {
   const modal = $('modal');
   $('question').textContent = t(title);
   $('form').replaceChildren(make('p', t(text)));
+  if (target) $('form').append(make('code', target));
   const values = {};
   for (const [key, opts] of fields) {
     const label = make('label', t(key)),
@@ -41,18 +42,19 @@ function ask(title, text, fields = []) {
     $('form').append(label);
   }
   return new Promise((resolve) => {
+    const finish = (approved) => {
+      modal.close();
+      resolve(approved
+        ? Object.fromEntries(Object.entries(values).map(([k, v]) => [k, v.value]))
+        : null);
+    };
     $('choices').replaceChildren(
-      btn('cancel', () => modal.close('no')),
-      btn('ok', () => modal.close('yes'), 'primary'),
+      btn('cancel', () => finish(false)),
+      btn('ok', () => finish(true), 'primary'),
     );
-    modal.returnValue = 'no';
-    modal.onclose = () =>
-      resolve(
-        modal.returnValue === 'yes'
-          ? Object.fromEntries(Object.entries(values).map(([k, v]) => [k, v.value]))
-          : null,
-      );
+    modal.oncancel = () => resolve(null);
     modal.showModal();
+    $('choices').firstElementChild.focus();
   });
 }
 async function task(fn, canStop = false) {
@@ -79,9 +81,11 @@ async function task(fn, canStop = false) {
 }
 function update(list) {
   if (!list) return;
+  const initial = rows.length === 0;
   extra = list.items ? list : {};
   rows = list.items || list;
-  selected = Math.min(selected, Math.max(0, rows.length - 1));
+  const preferred = initial ? rows.findIndex((m) => m.current) : -1;
+  selected = preferred >= 0 ? preferred : Math.min(selected, Math.max(0, rows.length - 1));
 }
 async function refresh() {
   update(await rpc('list'));
@@ -147,7 +151,7 @@ async function add() {
     }
   });
 }
-const send = (op, data = {}) => rpc(op, { id: selected, ...data });
+const send = (op, data = {}) => rpc(op, { id: selected, path: active()?.path, ...data });
 const simple = (key) => btn(key, () => task(() => send(key)));
 function section(title, ...items) {
   const box = make('div', null, 'group');
@@ -215,7 +219,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 const size = (n) => (n / 1073741824).toFixed(2) + ' GiB';
-const subtitle = (r) => (r.current ? 'DocNest · ' : '') + (r.valid ? size(r.size) : t('badModel'));
+const subtitle = (r) => (r.current ? t('preferred') + ' · ' : '') + (r.valid ? size(r.size) : t('badModel'));
 const removed = () => {};
 const addOptions = () => ({});
 let promptText = '',
@@ -245,24 +249,22 @@ function detail(r) {
           details = await send('verify');
         }, true),
       ),
-      btn(
-        'use',
-        async () => {
-          if (await ask('use', 'useAsk'))
-            task(async () => {
-              await send('use');
-              await refresh();
-              return 'done';
-            });
-        },
-        'primary',
-      ),
+      ...(r.valid && !r.current ? [btn('setLocal', () => task(async () => {
+        await send('setLocal');
+        await refresh();
+        return 'savedLocal';
+      }))] : []),
+      ...(extra.custom && r.current ? [btn('resetLocal', () => task(async () => {
+        await rpc('resetLocal');
+        await refresh();
+        return 'savedLocal';
+      }))] : []),
       simple('open'),
     );
     if (!r.valid) $('view').append(make('p', t('badModel'), 'danger'));
     section(
       '',
-      row(t('size'), size(r.size) + (r.current ? '  ·  DocNest' : ''), 'accent'),
+      row(t('size'), size(r.size) + (r.current ? '  ·  ' + t('preferred') : ''), 'accent'),
       row(t('memory'), '≈ ' + size(r.size + 1.5 * 1073741824)),
       row(t('gpu'), gpu),
       ...(details?.sha ? [row(details.known ? t('known') : 'SHA-256', details.sha)] : []),
@@ -319,16 +321,25 @@ function detail(r) {
         ),
       );
   }
-  actions(
-    btn('reset', async () => {
-      if (await ask('reset', 'resetAsk'))
-        task(async () => {
-          await rpc('reset');
-          await refresh();
-          return 'done';
-        });
-    }),
-  );
+  const integration = make('details');
+  integration.append(make('summary', t('integration')));
+  const buttons = make('div', null, 'actions');
+  if (r?.valid) buttons.append(btn('use', async () => {
+    if (await ask('use', 'useAsk', [], r.path))
+      task(async () => {
+        await send('exportDocNest');
+        return 'exported';
+      });
+  }));
+  buttons.append(btn('reset', async () => {
+    if (await ask('reset', 'resetAsk'))
+      task(async () => {
+        await rpc('resetDocNest');
+        return 'resetDone';
+      });
+  }));
+  integration.append(buttons);
+  $('view').append(integration);
 }
 
 render();

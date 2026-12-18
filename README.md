@@ -2,7 +2,7 @@
 
 English · [简体中文](README.zh-CN.md)
 
-Catalog GGUF files, compare accelerated and CPU inference, and select a model for DocNest.
+Catalog GGUF files, verify checksums and compare accelerated and CPU inference. DocNest integration is optional.
 
 <!-- gallery -->
 
@@ -24,13 +24,15 @@ App interface shown with sample data.
 
 Choose a trusted local GGUF. Compare SHA-256 with its publisher. Qwen3 4B Q4_K_M has a built-in reference digest. The optional Hugging Face download verifies the file before saving. No automatic model downloads. Weights and runtimes have separate licenses.
 
-Place ModelHub and DocNest under one trusted parent folder to reuse the default weights and engine. On other systems place a compatible llama-completion in runtime next to the executable. A local test runs for up to 180 seconds and 128 generated tokens. Try CPU mode if acceleration fails. First output includes loading. Speed comes from the runtime log. The VRAM estimate adds 1.5 GiB to weight size. Context and backend affect actual usage. NVIDIA reporting requires nvidia-smi.
+ModelHub runs independently. Install a compatible llama-completion in its own runtime directory next to the executable. On Windows x64, run Setup-AI.ps1 from the extracted package to install the engine. You can still add and verify models without it. A local test runs for up to 180 seconds and 128 generated tokens. Try CPU mode if acceleration fails. First output includes loading. Speed comes from the runtime log. The VRAM estimate adds 1.5 GiB to weight size. Context and backend affect actual usage. NVIDIA reporting requires nvidia-smi.
 
-Use in DocNest writes DocNest/model.json without changing document indexes. Test before switching. Select the original file again or reset the default path if inference fails. Removing entries keeps weights. Current and default models are detected automatically.
+**Set as default** selects the model to open on the next launch. **Clear selection** restores automatic selection of the bundled model path. Removing a list entry keeps its file. Existing catalogs are preserved. If you previously relied on a neighboring DocNest installation, install the engine locally and use **Add GGUF** to register any missing model. Choose a stable file location if you plan to uninstall another application.
+
+Under **DocNest integration (optional)**, confirm **Use in DocNest** to write the displayed path to DocNest/model.json. **Reset DocNest model** restores its default path after confirmation. Neither action changes the document index or ModelHub preference. ModelHub never reads DocNest settings or starts its runtime automatically.
 
 ## Data and build
 
-Settings live in ModelHub/settings.json under local application data. The sidebar remembers your language. Use Ctrl or Command + F to search.
+The catalog lives in ModelHub/settings.json and the default selection lives in ModelHub/model.json under local application data. The sidebar remembers your language. Use Ctrl or Command + F to search.
 
 Install stable Rust, Tauri 2 platform prerequisites and Node.js. Windows needs WebView2 and Linux needs WebKitGTK 4.1.
 

@@ -2,7 +2,7 @@
 
 简体中文 · [English](README.md)
 
-管理 GGUF，比较显卡与 CPU 推理，并为 DocNest 选择模型。
+管理本地 GGUF、校验文件、比较自动加速与 CPU 推理。可选与 DocNest 联动。
 
 <!-- gallery -->
 
@@ -24,13 +24,15 @@
 
 选择可信本地 GGUF。可以计算 SHA-256，与发布方比对。内置 Qwen3 4B Q4_K_M 校验值。可选从 Hugging Face 下载，校验后再保存。不会自动下载权重。模型与引擎各自适用原许可证。
 
-把 ModelHub 和 DocNest 放在同一父目录可复用默认权重和推理引擎。只从可信安装目录运行。非 Windows 系统需自行放置兼容的 llama-completion 到程序旁的 runtime 目录。点击试跑，在本机启动独立进程，最长 180 秒，最多生成 128 个 token。自动加速失败时可选 CPU。首次输出含模型加载。速度取自引擎日志，显存估算仅为权重加 1.5 GiB，实际用量与上下文和后端有关。NVIDIA 数据需要 nvidia-smi。
+ModelHub 可以独立使用。在程序旁的 runtime 目录中安装兼容的 llama-completion。Windows x64 可运行解压包里的 Setup-AI.ps1 安装引擎。没有引擎也能添加模型、校验文件。点击试跑，在本机启动独立进程，最长 180 秒，最多生成 128 个 token。自动加速失败时可选 CPU。首次输出含模型加载。速度取自引擎日志，显存估算仅为权重加 1.5 GiB，实际用量与上下文和后端有关。NVIDIA 数据需要 nvidia-smi。
 
-“供 DocNest 使用”会改写 DocNest/model.json，不修改文档索引。先试跑再切换，失败可重新选原文件或恢复默认路径。移除记录会保留权重，默认模型和当前模型会自动发现。
+“设为默认模型”会在下次启动时选中该模型。“清除默认选择”恢复自动选择程序目录中的预设模型。移除列表记录会保留文件。升级保留已有模型列表。过去使用同级 DocNest 引擎的用户请在 ModelHub 中单独安装引擎，若列表缺少模型，可用“添加 GGUF”选择已有文件。准备卸载其他程序时，请先确认模型文件保存在稳定位置。
+
+展开“与 DocNest 联动（可选）”，确认“供 DocNest 使用”后才把显示的路径写入 DocNest/model.json。确认“恢复 DocNest 默认模型”后会清除其自定义路径。两项操作均保留文档索引和 ModelHub 默认模型。ModelHub 不会读取 DocNest 设置或自动启动其引擎。
 
 ## 数据和构建
 
-配置保存在系统本地应用数据目录的 ModelHub/settings.json。侧栏可切换并记住语言。Ctrl 或 Command + F 搜索。
+模型列表和默认选择分别保存在本地应用数据目录的 ModelHub/settings.json 和 ModelHub/model.json。侧栏可切换并记住语言。Ctrl 或 Command + F 搜索。
 
 开发需要 Rust stable、Tauri 2 系统依赖和 Node.js。Windows 需要 WebView2，Linux 需要 WebKitGTK 4.1。
 
