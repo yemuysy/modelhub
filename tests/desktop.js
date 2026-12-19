@@ -52,6 +52,8 @@
     };
     try {
       await wait();
+      el('openSettings').click();
+      check(el('prefsPanel').open,'settings');
       for (const x of [zh ? 'en' : 'zh-CN', language]) {
         el('lang').value = x;
         el('lang').dispatchEvent(new Event('change'));
@@ -60,6 +62,10 @@
           'lang',
         );
       }
+      el('prefDevice').value='cpu';
+      el('prefDevice').dispatchEvent(new Event('change'));
+      check(el('runDevice').value==='cpu' && localStorage.getItem('testDevice')==='cpu','preference');
+      el('prefDone').click();
       fail = true;
       document.querySelector('[data-key=list]').click();
       await wait();

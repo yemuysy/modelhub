@@ -1,3 +1,5 @@
+pub mod gpu;
+pub mod inference;
 type Result<T> = std::result::Result<T, &'static str>;
 fn clean_path(p: &std::path::Path) -> bool {
     dunce::canonicalize(p).is_ok_and(|v| v == p)
@@ -24,12 +26,9 @@ pub fn digest(path: &Path, stop: &AtomicBool) -> Result<String> {
 
 use std::{
     fs,
-    io::{Read, Write},
+    io::Read,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
-    thread,
-    time::{Duration, Instant},
 };
 #[derive(serde::Serialize)]
 pub struct Info {
@@ -113,17 +112,6 @@ fn settings_at(dir: &Path, cfg: &Path) -> Info {
         custom,
     }
 }
-fn answer(output: &str) -> Result<String> {
-    let mut s = output.trim().trim_start_matches('>').trim();
-    if let Some((_, tail)) = s.rsplit_once("</think>") {
-        s = tail
-    }
-    let s = s.trim().trim_end_matches("[end of text]").trim();
-    if s.is_empty() || s.contains("<think>") {
-        return Err("generation");
-    }
-    Ok(s.to_owned())
-}
 pub fn generate(
     engine: &Path,
     model: &Path,
@@ -137,122 +125,8 @@ pub fn generate(
     if !valid(model) {
         return Err("badModel");
     }
-    let mut cmd = Command::new(engine);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
-    cmd.current_dir(engine.parent().ok_or("engine")?)
-        .arg("-m")
-        .arg(model)
-        .args([
-            "-c",
-            "8192",
-            "-n",
-            "128",
-            "--no-warmup",
-            "-ngl",
-            if cpu { "0" } else { "auto" },
-            "--offline",
-            "--no-display-prompt",
-            "--simple-io",
-            "--conversation",
-            "--single-turn",
-            "--jinja",
-            "--reasoning",
-            "off",
-            "--no-escape",
-            "--temp",
-            "0.2",
-        ]);
-    for (key, _) in std::env::vars_os() {
-        if key.to_string_lossy().starts_with("LLAMA_ARG_") {
-            cmd.env_remove(key);
-        }
-    }
-    let start = Instant::now();
-    let mut child = cmd
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|_| "engine")?;
-    let mut writer = child.stdin.take().ok_or("engine")?;
-    let stderr = child.stderr.take().ok_or("engine")?;
-    let metrics = thread::spawn(move || {
-        let mut s = String::new();
-        let _ = stderr.take(2097152).read_to_string(&mut s);
-        s
-    });
-    let reader = child.stdout.take().ok_or("engine")?;
-    let mut line = prompt.replace(['\r', '\n', '\0'], " ");
-    if model
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .to_lowercase()
-        .contains("qwen3")
-    {
-        line.push_str(" /no_think")
-    }
-    let input = thread::spawn(move || writeln!(writer, "{line}"));
-    let output = thread::spawn(move || {
-        let mut reader = reader.take(256 * 1024);
-        let mut data = Vec::new();
-        let mut first = None;
-        let mut buf = [0; 4096];
-        loop {
-            let n = reader.read(&mut buf).map_err(|_| "generation")?;
-            if n == 0 {
-                break;
-            }
-            if first.is_none()
-                && buf[..n]
-                    .iter()
-                    .any(|b| !b.is_ascii_whitespace() && *b != b'>')
-            {
-                first = Some(start.elapsed().as_millis() as u64)
-            }
-            data.extend_from_slice(&buf[..n])
-        }
-        Ok((String::from_utf8_lossy(&data).into_owned(), first))
-    });
-    let status = loop {
-        if stop.load(Ordering::SeqCst) || start.elapsed() > Duration::from_secs(180) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(if stop.load(Ordering::SeqCst) {
-                "cancelled"
-            } else {
-                "timeout"
-            });
-        }
-        if let Some(s) = child.try_wait().map_err(|_| "generation")? {
-            break s;
-        }
-        thread::sleep(Duration::from_millis(80));
-    };
-    if !status.success() || !matches!(input.join(), Ok(Ok(()))) {
-        return Err("generation");
-    }
-    let (text, first) = output.join().map_err(|_| "generation")??;
-    let log = metrics.join().unwrap_or_default();
-    let rate = log
-        .lines()
-        .rev()
-        .filter(|s| s.contains("eval time") && !s.contains("prompt"))
-        .find_map(|s| {
-            s.split(" tokens per second")
-                .next()?
-                .split_whitespace()
-                .last()?
-                .parse::<f64>()
-                .ok()
-        });
-    Ok(
-        serde_json::json!({"answer":answer(&text)?,"first":first,"elapsed":start.elapsed().as_millis() as u64,"rate":rate}),
-    )
+    let result = crate::inference::generate(engine, model, prompt, cpu, stop, 128)?;
+    serde_json::to_value(result).map_err(|_| "generation")
 }
 #[cfg(test)]
 mod tests {
@@ -312,14 +186,6 @@ mod tests {
         assert_eq!(settings_at(&base, &cfg).path, two);
     }
 
-    #[test]
-    fn clean_answer() {
-        assert_eq!(
-            answer("> <think>unused</think> Answer [1] [end of text]").unwrap(),
-            "Answer [1]"
-        );
-        assert!(answer("> <think>").is_err())
-    }
     #[test]
     fn invalid_weights() {
         let d = tempfile::tempdir().unwrap();

@@ -20,6 +20,14 @@ App interface shown with sample data.
 
 <!-- /gallery -->
 
+## Settings and keyboard access
+
+![Settings window](docs/screenshots/en/settings.png)
+
+On Windows and Linux choose **Settings…** in the sidebar or press Ctrl + comma. On macOS use the app menu or Command + comma. Follow the system language or select English or Simplified Chinese. Changes are saved immediately. Press Esc to return to your work. Set the default test device to Auto acceleration or CPU only. You can override it for a single test. GPU detection runs after the list loads, times out after two seconds and reuses readings for ten seconds. These preferences apply to ModelHub alone.
+
+[Offline inference and maintenance](docs/inference.md)
+
 ## Getting started
 
 Choose a trusted local GGUF. Compare SHA-256 with its publisher. Qwen3 4B Q4_K_M has a built-in reference digest. The optional Hugging Face download verifies the file before saving. No automatic model downloads. Weights and runtimes have separate licenses.
@@ -32,7 +40,7 @@ Under **DocNest integration (optional)**, confirm **Use in DocNest** to write th
 
 ## Data and build
 
-The catalog lives in ModelHub/settings.json and the default selection lives in ModelHub/model.json under local application data. The sidebar remembers your language. Use Ctrl or Command + F to search.
+The catalog lives in ModelHub/settings.json and the default selection lives in ModelHub/model.json under local application data. Settings remembers your language. Use Ctrl or Command + F to search.
 
 Install stable Rust, Tauri 2 platform prerequisites and Node.js. Windows needs WebView2 and Linux needs WebKitGTK 4.1.
 
@@ -45,7 +53,7 @@ Install stable Rust, Tauri 2 platform prerequisites and Node.js. Windows needs W
 
 ## Updates and recovery
 
-Open **Version & updates** in the sidebar to check stable releases on demand. The Windows x64 portable updater checks the archive against the SHA-256 digest published by GitHub. The digest is not a code signature. Finish active tasks, close the app, check the destination and type YES to replace the executable. Extract a full release separately when dependencies change.
+Open **Settings… → Version & updates** to check stable releases on demand. The Windows x64 portable updater checks the archive against the SHA-256 digest published by GitHub. The digest is not a code signature. Finish active tasks, close the app, check the destination and type YES to replace the executable. Extract a full release separately when dependencies change.
 
 The previous executable is kept under Versions. Select Restore previous in the version dialog. If startup fails, exit all instances, save the current executable separately and copy the desired version back under its original filename. Rollback covers the main binary only. User files and settings are separate. No rollback exists on a fresh install.
 

@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
+use tauri::Manager;
 type R<T> = Result<T, &'static str>;
 fn cmd(program: &str) -> Command {
     #[allow(unused_mut)]
@@ -49,50 +50,141 @@ fn open_path(path: &str) -> R<Value> {
     c.arg(path).spawn().map_err(|_| "openError")?;
     Ok(Value::Null)
 }
+#[derive(Default)]
+struct Tasks {
+    main: bool,
+    probes: usize,
+}
+static TASKS: Mutex<Tasks> = Mutex::new(Tasks {
+    main: false,
+    probes: 0,
+});
+static CLOSING: AtomicBool = AtomicBool::new(false);
+struct Work {
+    handle: tauri::AppHandle,
+    gpu: bool,
+}
+impl Work {
+    fn enter(handle: tauri::AppHandle, gpu: bool) -> R<Self> {
+        let mut tasks = TASKS.lock().map_err(|_| "busy")?;
+        if CLOSING.load(Ordering::Acquire) {
+            return Err("cancelled");
+        }
+        if gpu {
+            if tasks.probes >= 2 {
+                return Err("busy");
+            }
+            tasks.probes += 1;
+        } else {
+            if tasks.main {
+                return Err("busy");
+            }
+            tasks.main = true;
+            STOP.store(false, Ordering::Release);
+        }
+        Ok(Self { handle, gpu })
+    }
+}
+impl Drop for Work {
+    fn drop(&mut self) {
+        let Ok(mut tasks) = TASKS.lock() else { return };
+        if self.gpu {
+            tasks.probes -= 1;
+        } else {
+            tasks.main = false;
+        }
+        let exit = CLOSING.load(Ordering::Acquire) && !tasks.main && tasks.probes == 0;
+        drop(tasks);
+        if exit {
+            self.handle.exit(0);
+        }
+    }
+}
+fn cancel_before_close() -> bool {
+    let Ok(tasks) = TASKS.lock() else {
+        return false;
+    };
+    CLOSING.store(true, Ordering::Release);
+    STOP.store(true, Ordering::Release);
+    tasks.main || tasks.probes != 0
+}
 #[tauri::command]
-async fn call(op: String, data: Value) -> R<Value> {
+async fn call(window: tauri::WebviewWindow, op: String, data: Value) -> R<Value> {
+    if window.label() != "main" {
+        return Err("failed");
+    }
     if op == "cancel" {
-        STOP.store(true, Ordering::SeqCst);
+        STOP.store(true, Ordering::Release);
         return Ok(Value::Null);
     }
+    let guard = Work::enter(window.app_handle().clone(), op == "gpu")?;
     tauri::async_runtime::spawn_blocking(move || {
-        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        let _lock = LOCK
-            .get_or_init(|| Mutex::new(()))
-            .try_lock()
-            .map_err(|_| "busy")?;
+        let _guard = guard;
+        if op == "gpu" {
+            static PROBE: OnceLock<modelhub::gpu::Probe> = OnceLock::new();
+            return PROBE
+                .get_or_init(Default::default)
+                .read(&CLOSING)
+                .map(Value::String);
+        }
+        if STOP.load(Ordering::Acquire) {
+            return Err("cancelled");
+        }
         dispatch(&op, &data)
     })
     .await
     .map_err(|_| "failed")?
 }
+#[cfg(target_os = "macos")]
+mod settings_menu;
 fn main() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.setup(|app| {
+        settings_menu::install(app)?;
+        Ok(())
+    });
+    builder
+        .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
+            }
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if cancel_before_close() {
+                    api.prevent_close();
+                }
+                #[cfg(target_os = "macos")]
+                if let Some(settings) = window.app_handle().get_webview_window("settings") {
+                    let _ = settings.close();
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
+            #[cfg(target_os = "macos")]
+            settings_menu::settings_language,
+            #[cfg(target_os = "macos")]
+            settings_menu::dismiss_settings,
             versions::release_info,
             versions::release_task,
             call
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .expect("ModelHub failed to start / 启动失败")
+        .run(|_, event| {
+            if let tauri::RunEvent::ExitRequested {
+                api, code: None, ..
+            } = event
+            {
+                if cancel_before_close() {
+                    api.prevent_exit()
+                }
+            }
+        })
 }
 use modelhub::{valid, DIGEST, NAME};
 use std::sync::atomic::{AtomicBool, Ordering};
 static STOP: AtomicBool = AtomicBool::new(false);
-fn gpu() -> String {
-    cmd("nvidia-smi")
-        .args([
-            "--query-gpu=name,memory.total,memory.free",
-            "--format=csv,noheader,nounits",
-        ])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default()
-}
 fn dispatch(op: &str, data: &Value) -> R<Value> {
-    STOP.store(false, Ordering::SeqCst);
     let mut items: Vec<PathBuf> = load()?;
     let local = modelhub::settings()?;
     let base = local
@@ -145,23 +237,18 @@ fn dispatch(op: &str, data: &Value) -> R<Value> {
             let dest = dir.join(NAME);
             if !dest.exists() {
                 let tmp = tempfile::NamedTempFile::new_in(&dir).map_err(|_| "config")?;
-                let mut child=cmd("curl").args(["-q","--proto","=https","--proto-redir","=https","--max-time","1800","--max-filesize","2497280256","-fsSL","-o"]).arg(tmp.path()).arg("https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf").spawn().map_err(|_|"network")?;
-                loop {
-                    if STOP.load(Ordering::Relaxed) {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return Err("cancelled");
-                    }
-                    if let Some(code) = child.try_wait().map_err(|_| "network")? {
-                        if !code.success() {
-                            return Err("network");
-                        }
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(150));
+                let mut child=modelhub::inference::Running::spawn(cmd("curl").args(["-q","--proto","=https","--proto-redir","=https","--max-time","1800","--max-filesize","2497280256","-fsSL","-o"]).arg(tmp.path()).arg("https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf").stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).stdout(std::process::Stdio::null()),"network")?;
+                if !child
+                    .wait(&STOP, std::time::Duration::from_secs(1800), "network")?
+                    .success()
+                {
+                    return Err("network");
                 }
                 if modelhub::digest(tmp.path(), &STOP)? != DIGEST {
                     return Err("mismatch");
+                }
+                if STOP.load(Ordering::Acquire) {
+                    return Err("cancelled");
                 }
                 tmp.persist_noclobber(&dest).map_err(|_| "config")?;
             } else if modelhub::digest(&dest, &STOP)? != DIGEST {
@@ -198,7 +285,7 @@ fn dispatch(op: &str, data: &Value) -> R<Value> {
                     "test" => {
                         let prompt = data["prompt"]
                             .as_str()
-                            .filter(|s| !s.trim().is_empty() && s.len() <= 2000)
+                            .filter(|s| !s.trim().is_empty() && s.chars().count() <= 2000)
                             .ok_or("promptError")?;
                         modelhub::generate(
                             engine,
@@ -241,5 +328,5 @@ fn dispatch(op: &str, data: &Value) -> R<Value> {
             })
         })
         .collect();
-    Ok(json!({"gpu":gpu(), "ready":engine.is_file(), "custom":local.custom, "items":rows}))
+    Ok(json!({"ready":engine.is_file(), "custom":local.custom, "items":rows}))
 }
